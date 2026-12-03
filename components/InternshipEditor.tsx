@@ -2,12 +2,14 @@
 import { useEffect, useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import {
+  DEFAULT_LOR,
   DEFAULT_TERMS,
   FIELDS,
   FieldDef,
   GROUPS,
   InternshipPayload,
   InternshipStatus,
+  LOR_PLACEHOLDERS,
   STATUSES,
   Term,
   formatRef,
@@ -26,9 +28,11 @@ type Props = {
 };
 
 const STATUS_LABEL: Record<InternshipStatus, string> = { draft: "Draft", active: "Active", completed: "Completed", ended: "Ended early" };
-const DOC_TAG: Record<string, string> = { offer: "Offer", agreement: "Agreement", certificate: "Certificate" };
-const PREVIEWS: DocKind[] = ["offer", "agreement", "certificate"];
-const DOWNLOADS: DocKind[] = ["offer", "agreement", "both", "certificate"];
+const DOC_TAG: Record<string, string> = { offer: "Offer", agreement: "Agreement", certificate: "Certificate", lor: "LOR" };
+const PREVIEWS: DocKind[] = ["offer", "agreement", "certificate", "lor"];
+const DOWNLOADS: DocKind[] = ["offer", "agreement", "both", "certificate", "lor"];
+/** Editing a section shows the document it belongs to. */
+const GROUP_VIEW: Partial<Record<string, DocKind>> = { offer: "offer", agreement: "agreement", certificate: "certificate", lor: "lor" };
 
 export default function InternshipEditor(props: Props) {
   const { biz, canEdit } = props;
@@ -54,11 +58,8 @@ export default function InternshipEditor(props: Props) {
   const touch = (fn: (x: InternshipPayload) => InternshipPayload) => { setP(fn); setDirty(true); };
   const setField = (k: string, val: string) => touch((x) => ({ ...x, fields: { ...x.fields, [k]: val } }));
   const setShow = (k: string, on: boolean) => touch((x) => ({ ...x, show: { ...x.show, [k]: on } }));
-  const setTerm = (i: number, patch: Partial<Term>) => touch((x) => ({ ...x, terms: x.terms.map((t, j) => (j === i ? { ...t, ...patch } : t)) }));
-  const moveTerm = (i: number, d: number) => touch((x) => {
-    const j = i + d; if (j < 0 || j >= x.terms.length) return x;
-    const terms = [...x.terms]; [terms[i], terms[j]] = [terms[j], terms[i]]; return { ...x, terms };
-  });
+  const setTerms = (fn: (t: Term[]) => Term[]) => touch((x) => ({ ...x, terms: fn(x.terms) }));
+  const setLor = (fn: (t: Term[]) => Term[]) => touch((x) => ({ ...x, lor: fn(x.lor) }));
 
   const html = useMemo(() => docHTML(view, { p, refCode, draft: true }), [view, p, refCode]);
 
@@ -105,7 +106,7 @@ export default function InternshipEditor(props: Props) {
           <div><div className="hint">Reference number</div><b>{refCode ? formatRef(refCode) : "LC/INT/YYMM/····"}</b></div>
           <div className="hint" style={{ maxWidth: 380 }}>
             {refCode
-              ? `Never changes. Certificate number: LC/CERT/${refCode}.`
+              ? `Never changes. Certificate: LC/CERT/${refCode} · LOR: LC/LOR/${refCode}.`
               : "Made when you first save: start month (YYMM) + 4 random characters, so it never shows how many interns you've had."}
           </div>
         </div>
@@ -124,7 +125,7 @@ export default function InternshipEditor(props: Props) {
         </section>
 
         {GROUPS.map((g) => (
-          <section className="card" key={g.id}>
+          <section className="card" key={g.id} onFocus={() => { const d = GROUP_VIEW[g.id]; if (d && view !== d && !(d === "offer" && view === "both")) setView(d); }}>
             <h3>{g.label}</h3>
             {g.note && <p className="hint" style={{ marginTop: -4 }}>{g.note}</p>}
             <div className="grid ix-grid">
@@ -135,32 +136,34 @@ export default function InternshipEditor(props: Props) {
           </section>
         ))}
 
-        <section className="card">
-          <div className="row between" style={{ marginBottom: 10 }}>
-            <h3 style={{ margin: 0 }}>Agreement terms</h3>
-            {canEdit && <div className="row">
-              <button type="button" className="btn sm" onClick={() => touch((x) => ({ ...x, terms: [...x.terms, { id: `custom-${Date.now()}`, title: "", text: "", show: true }] }))}>Add term</button>
-              <button type="button" className="btn sm" onClick={() => { if (confirm("Replace all terms with the standard LoudCousin terms?")) touch((x) => ({ ...x, terms: DEFAULT_TERMS.map((t) => ({ ...t })) })); }}>Reset to standard</button>
-            </div>}
-          </div>
-          <p className="hint">Hidden terms are left out and the rest renumber. {"{{responsibilities}}"}, {"{{jurisdiction}}"} and {"{{instagram}}"} are filled in from the fields above.</p>
-          <div className="items">
-            {p.terms.map((t, i) => (
-              <div className={"item ix-term" + (t.show ? "" : " ix-off")} key={t.id}>
-                <div className="ix-termhead">
-                  <label className="ix-switch"><input type="checkbox" checked={t.show} disabled={!canEdit} onChange={(e) => setTerm(i, { show: e.target.checked })} /><span>{t.show ? "Shown" : "Hidden"}</span></label>
-                  <input className="ix-termtitle" value={t.title} disabled={!canEdit} placeholder="Term title" onChange={(e) => setTerm(i, { title: e.target.value })} aria-label={`Term ${i + 1} title`} />
-                  {canEdit && <div className="row" style={{ gap: 4 }}>
-                    <button type="button" className="btn sm" aria-label="Move up" disabled={i === 0} onClick={() => moveTerm(i, -1)}>↑</button>
-                    <button type="button" className="btn sm" aria-label="Move down" disabled={i === p.terms.length - 1} onClick={() => moveTerm(i, 1)}>↓</button>
-                    <button type="button" className="btn sm danger" aria-label="Delete term" onClick={() => touch((x) => ({ ...x, terms: x.terms.filter((_, j) => j !== i) }))}>✕</button>
-                  </div>}
-                </div>
-                <textarea value={t.text} disabled={!canEdit} onChange={(e) => setTerm(i, { text: e.target.value })} aria-label={`Term ${i + 1} text`} />
-              </div>
-            ))}
-          </div>
-        </section>
+        <TermList
+          title="Agreement terms"
+          items={p.terms}
+          defaults={DEFAULT_TERMS}
+          canEdit={canEdit}
+          onChange={setTerms}
+          onFocus={() => view !== "agreement" && setView("agreement")}
+          addLabel="Add term"
+          resetConfirm="Replace all terms with the standard LoudCousin terms?"
+          titlePlaceholder="Term title"
+          hint={<>Hidden terms are left out and the rest renumber. {"{{responsibilities}}"}, {"{{jurisdiction}}"} and {"{{instagram}}"} are filled in from the fields above.</>}
+        />
+
+        <TermList
+          title="Letter of recommendation — paragraphs"
+          items={p.lor}
+          defaults={DEFAULT_LOR}
+          canEdit={canEdit}
+          onChange={setLor}
+          onFocus={() => view !== "lor" && setView("lor")}
+          addLabel="Add paragraph"
+          resetConfirm="Replace all paragraphs with the standard LOR?"
+          titlePlaceholder="Label (only you see this)"
+          hint={<>
+            Paragraphs print in this order; labels are just for you. Words in {"{{ }}"} are filled in for you. If one has nothing to fill it, that paragraph is left out of the PDF (the preview shows it in grey), so nothing prints half-finished.
+            <span className="ix-ph">{LOR_PLACEHOLDERS.map(([k, d]) => <span key={k}><code>{k}</code> {d}</span>)}</span>
+          </>}
+        />
 
         {error && <p className="notice bad">{error}</p>}
         <div className="actions">
@@ -215,5 +218,46 @@ function FieldRow({ f, value, shown, disabled, onValue, onShow }: { f: FieldDef;
       )}
       <span className="hint">{f.hint ? `${f.hint} · ${tags}` : tags}</span>
     </div>
+  );
+}
+
+function TermList({ title, items, defaults, canEdit, onChange, onFocus, addLabel, resetConfirm, titlePlaceholder, hint }: {
+  title: string; items: Term[]; defaults: Term[]; canEdit: boolean;
+  onChange: (fn: (t: Term[]) => Term[]) => void; onFocus?: () => void;
+  addLabel: string; resetConfirm: string; titlePlaceholder: string; hint: React.ReactNode;
+}) {
+  const set = (i: number, patch: Partial<Term>) => onChange((l) => l.map((t, j) => (j === i ? { ...t, ...patch } : t)));
+  const move = (i: number, d: number) => onChange((l) => {
+    const j = i + d; if (j < 0 || j >= l.length) return l;
+    const next = [...l]; [next[i], next[j]] = [next[j], next[i]]; return next;
+  });
+  return (
+    <section className="card" onFocus={onFocus}>
+      <div className="row between" style={{ marginBottom: 10 }}>
+        <h3 style={{ margin: 0 }}>{title}</h3>
+        {canEdit && <div className="row">
+          <button type="button" className="btn sm" onClick={() => onChange((l) => [...l, { id: `custom-${Date.now()}`, title: "", text: "", show: true }])}>{addLabel}</button>
+          <button type="button" className="btn sm" onClick={() => { if (confirm(resetConfirm)) onChange(() => defaults.map((t) => ({ ...t }))); }}>Reset to standard</button>
+        </div>}
+      </div>
+      <p className="hint">{hint}</p>
+      <div className="items">
+        {!items.length && <p className="hint" style={{ margin: 0 }}>Nothing here. Use <b>{addLabel}</b> or <b>Reset to standard</b>.</p>}
+        {items.map((t, i) => (
+          <div className={"item ix-term" + (t.show ? "" : " ix-off")} key={t.id}>
+            <div className="ix-termhead">
+              <label className="ix-switch"><input type="checkbox" checked={t.show} disabled={!canEdit} onChange={(e) => set(i, { show: e.target.checked })} /><span>{t.show ? "Shown" : "Hidden"}</span></label>
+              <input className="ix-termtitle" value={t.title} disabled={!canEdit} placeholder={titlePlaceholder} onChange={(e) => set(i, { title: e.target.value })} aria-label={`${title}: item ${i + 1} title`} />
+              {canEdit && <div className="row" style={{ gap: 4 }}>
+                <button type="button" className="btn sm" aria-label="Move up" disabled={i === 0} onClick={() => move(i, -1)}>↑</button>
+                <button type="button" className="btn sm" aria-label="Move down" disabled={i === items.length - 1} onClick={() => move(i, 1)}>↓</button>
+                <button type="button" className="btn sm danger" aria-label="Delete" onClick={() => onChange((l) => l.filter((_, j) => j !== i))}>✕</button>
+              </div>}
+            </div>
+            <textarea value={t.text} disabled={!canEdit} onChange={(e) => set(i, { text: e.target.value })} aria-label={`${title}: item ${i + 1} text`} />
+          </div>
+        ))}
+      </div>
+    </section>
   );
 }

@@ -2,13 +2,12 @@ import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import { can, requireUser } from "@/lib/auth";
 import { bizOfInternship, getInternship, logDocument } from "@/lib/internships";
-import { DOC_FILE, DocKind, docHTML } from "@/lib/internship-sheets";
+import { DOC_FILE, DOC_KINDS, DocKind, docHTML } from "@/lib/internship-sheets";
 import { fileName } from "@/lib/internship-fields";
 import PrintBar from "@/components/PrintBar";
 
 export const dynamic = "force-dynamic";
-const KINDS: DocKind[] = ["offer", "agreement", "both", "certificate"];
-const kindOf = (d?: string): DocKind => (KINDS.includes(d as DocKind) ? (d as DocKind) : "offer");
+const kindOf = (d?: string): DocKind => (DOC_KINDS.includes(d as DocKind) ? (d as DocKind) : "offer");
 
 // The browser offers the page title as the PDF's file name, so it has to be
 // the document's own name rather than the site's default "Invoice Hub".

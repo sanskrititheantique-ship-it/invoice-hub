@@ -113,8 +113,8 @@ create table if not exists api_keys (
   revoked_at timestamptz
 );
 
--- Internships (LoudCousin): offer letters, agreements, completion certificates.
--- payload = {"fields": {...}, "show": {...}, "terms": [...]} — see lib/internship-fields.ts.
+-- Internships (LoudCousin): offer letters, agreements, completion certificates, LORs.
+-- payload = {"fields": {...}, "show": {...}, "terms": [...], "lor": [...]} — see lib/internship-fields.ts.
 -- ref_code "2607/SW62" prints as LC/INT/2607/SW62 (certificate: LC/CERT/2607/SW62).
 create table if not exists internships (
   id          uuid primary key default gen_random_uuid(),
@@ -134,13 +134,22 @@ create table if not exists internship_documents (
   id            bigserial primary key,
   internship_id uuid not null references internships(id) on delete cascade,
   biz           text not null,
-  kind          text not null check (kind in ('offer','agreement','both','certificate')),
+  kind          text not null check (kind in ('offer','agreement','both','certificate','lor')),
   ref_no        text not null,
   snapshot      jsonb not null,
   created_by    text not null default '',
   created_at    timestamptz not null default now()
 );
 create index if not exists internship_documents_idx on internship_documents (internship_id, created_at desc);
+
+-- Letters of recommendation (LC/LOR/…) are logged here too. Older databases
+-- were created with only the first four kinds, so widen the check once.
+do $lor$ begin
+  if not exists (select 1 from pg_constraint where conname = 'internship_documents_kind_check' and pg_get_constraintdef(oid) like '%lor%') then
+    alter table internship_documents drop constraint if exists internship_documents_kind_check;
+    alter table internship_documents add constraint internship_documents_kind_check check (kind in ('offer','agreement','both','certificate','lor'));
+  end if;
+end $lor$;
 
 -- First intern, as issued on 23 Nov 2026. Only added if that reference doesn't exist yet.
 insert into internships (biz, ref_code, intern_name, status, payload, created_by)

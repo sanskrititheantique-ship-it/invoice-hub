@@ -1,4 +1,4 @@
-// The three internship documents, as HTML strings — the same approach as
+// The four internship documents, as HTML strings — the same approach as
 // lib/sheets.ts, so the editor preview (SheetPreview) and the print page show
 // exactly the same markup. Styles live in app/internships.css (.lcx-*).
 //
@@ -9,22 +9,28 @@ import {
   InternshipPayload,
   formatCertRef,
   formatDate,
+  formatLorRef,
   formatRef,
 } from "./internship-fields";
 
-export type DocKind = "offer" | "agreement" | "both" | "certificate";
+export type DocKind = "offer" | "agreement" | "both" | "certificate" | "lor";
+export const DOC_KINDS: DocKind[] = ["offer", "agreement", "both", "certificate", "lor"];
 export const DOC_LABEL: Record<DocKind, string> = {
   offer: "Offer letter",
   agreement: "Internship agreement",
   both: "Offer letter + agreement",
   certificate: "Completion certificate",
+  lor: "Letter of recommendation",
 };
 export const DOC_FILE: Record<DocKind, string> = {
   offer: "Offer-Letter",
   agreement: "Internship-Agreement",
   both: "Offer-and-Agreement",
   certificate: "Internship-Certificate",
+  lor: "Letter-of-Recommendation",
 };
+/** The reference number printed on (and logged for) each document. */
+export const docRef = (kind: DocKind, refCode: string) => (kind === "lor" ? formatLorRef(refCode) : formatRef(refCode));
 
 const esc = (s: string) =>
   String(s ?? "")
@@ -262,9 +268,9 @@ export function certificateHTML(c: Ctx) {
   sentence += ".";
   const contrib = has("contributions") ? esc(v("contributions")) : "";
   const quals = has("qualities") ? esc(v("qualities")) : "";
-  if (contrib && quals) sentence += ` During this time ${pronoun} worked on ${contrib}, and showed up ${quals}.`;
+  if (contrib && quals) sentence += ` During this time ${pronoun} worked on ${contrib}, and proved to be ${quals}.`;
   else if (contrib) sentence += ` During this time ${pronoun} worked on ${contrib}.`;
-  else if (quals) sentence += ` ${pronoun.charAt(0).toUpperCase() + pronoun.slice(1)} showed up ${quals}.`;
+  else if (quals) sentence += ` ${pronoun.charAt(0).toUpperCase() + pronoun.slice(1)} proved to be ${quals}.`;
 
   const ticker = Array.from({ length: 7 }, () => "<span>LOUDCOUSIN</span>").join(`<span class="lcx-pinkstar">✦</span>`);
 
@@ -291,7 +297,157 @@ export function certificateHTML(c: Ctx) {
   </div>`;
 }
 
+// ------------------------------------------------- letter of recommendation
+
+const PRONOUNS: Record<string, { they: string; them: string; their: string }> = {
+  they: { they: "they", them: "them", their: "their" },
+  he: { they: "he", them: "him", their: "his" },
+  she: { they: "she", them: "her", their: "her" },
+};
+const cap = (x: string) => x.charAt(0).toUpperCase() + x.slice(1);
+
+/** Placeholders that may be empty: they just disappear. Every other one,
+ *  when empty, drops its paragraph from the PDF. */
+const SOFT = new Set(["student", "period"]);
+const BLANK_LABEL: Record<string, string> = {
+  name: "Intern name", first: "First name", role: "Role", target: "Recommended for", work: "Key work",
+  skills: "Skills", qualities: "Qualities", ranking: "Comparison", contact: "Email or phone", signatory: "Signatory",
+};
+
+/** "a" or "an" before "3rd Year B.Tech", "MBA", "8th semester"… */
+function article(next: string) {
+  const w = next.trim();
+  if (/^[aeiou]/i.test(w) || /^(8|11|18)(\D|$)/.test(w) || /^[FHLMNRSX]([.A-Z]|$)/.test(w)) return "an";
+  return "a";
+}
+
+function lorVars(c: Ctx) {
+  const { has, v } = helpers(c);
+  const pr = PRONOUNS[v("pronoun")] || PRONOUNS.they;
+  const full = v("internName");
+  const hon = v("honorific") && v("honorific") !== "None" ? v("honorific") + " " : "";
+  const study = [has("year") ? v("year") : "", has("course") ? v("course") : ""].filter(Boolean).join(" ");
+  const college = has("college") ? v("college") : "";
+  let student = "";
+  if (study || college) {
+    const what = study ? `${study} student` : "student";
+    student = `, ${article(what)} ${what}${college ? ` at ${college}` : ""},`;
+  }
+  const from = has("startDate") ? formatDate(v("startDate")) : "";
+  const to = has("certEndDate") ? formatDate(v("certEndDate")) : "";
+  const period = from && to ? `from ${from} to ${to}` : to ? `until ${to}` : from ? `since ${from}` : "";
+  const email = has("lorEmail") ? v("lorEmail") : has("contactEmail") ? v("contactEmail") : "";
+  const phone = has("lorPhone") ? v("lorPhone") : "";
+
+  const vars: Record<string, string> = {
+    name: full ? hon + full : "",
+    first: (has("salutation") ? v("salutation") : "") || full,
+    student,
+    role: v("role"),
+    period,
+    work: has("lorWork") ? v("lorWork").replace(/[.\s]+$/, "") : "",
+    skills: has("lorSkills") ? v("lorSkills") : "",
+    qualities: has("lorQualities") ? v("lorQualities") : "",
+    ranking: has("lorRanking") ? v("lorRanking") : "",
+    contact: [email, phone].filter(Boolean).join(" or "),
+    signatory: v("signatoryName"),
+    they: pr.they, them: pr.them, their: pr.their,
+    They: cap(pr.they), Them: cap(pr.them), Their: cap(pr.their),
+  };
+  // Fields that hold placeholders themselves ("…of {{their}} choice").
+  const plain = (t: string) => t.replace(/\{\{(\w+)\}\}/g, (m, k: string) => (k in vars ? vars[k] : m));
+  vars.target = has("lorTarget") ? plain(v("lorTarget")) : "";
+  return { vars, plain, email, phone, period };
+}
+
+/** Fills {{placeholders}} and escapes the rest. `missing` is true when a
+ *  required placeholder had nothing to fill it. */
+function fillLor(text: string, vars: Record<string, string>, draft?: boolean) {
+  let missing = false;
+  const html = text
+    .split(/(\{\{\w+\}\})/)
+    .map((part) => {
+      const m = /^\{\{(\w+)\}\}$/.exec(part);
+      if (!m || !(m[1] in vars)) return esc(part);
+      const val = vars[m[1]];
+      if (val) return esc(val);
+      if (SOFT.has(m[1])) return "";
+      missing = true;
+      return draft ? `<span class="lcx-blank">[${esc(BLANK_LABEL[m[1]] || m[1])}]</span>` : "";
+    })
+    .join("")
+    .replace(/ +([.,;:])/g, "$1")
+    .replace(/,{2,}/g, ",")
+    .replace(/ {2,}/g, " ")
+    .trim();
+  return { html, missing };
+}
+
+export function lorHTML(c: Ctx) {
+  const { has, v, req, date, on } = helpers(c);
+  const { vars, email, phone, period } = lorVars(c);
+  const ref = c.refCode ? formatLorRef(c.refCode) : c.draft ? "Assigned on first save" : "";
+  const fill = (t: string) => {
+    const r = fillLor(t, vars, c.draft);
+    return r.missing && !c.draft ? "" : r.html;
+  };
+
+  // Addressee: "To Whom It May Concern" stands alone as a heading; anything
+  // else is written the Indian way, "To," then one line each.
+  const lines = has("lorAddressee") ? v("lorAddressee").split(/\n+/).map((l) => l.trim()).filter(Boolean) : [];
+  let to = "";
+  if (lines.length === 1 && /^(to\s+)?whom\s+it\s+may\s+concern[.:,]?$/i.test(lines[0])) to = `<div class="lcx-twimc">To Whom It May Concern</div>`;
+  else if (lines.length) {
+    const body = /^to,?$/i.test(lines[0]) ? lines.slice(1) : lines;
+    to = `<div class="lcx-lorto"><div>To,</div>${body.map((l) => `<div>${esc(l)}</div>`).join("")}</div>`;
+  }
+
+  const subject = has("lorSubject") ? fill(v("lorSubject")) : "";
+  const paras = c.p.lor.filter((t) => t.show && t.text.trim()).map((t) => fill(t.text)).filter(Boolean);
+
+  const programme = [has("year") ? esc(v("year")) : "", has("course") ? esc(v("course")) : ""].filter(Boolean).join(" ");
+  const details: [string, string][] = [
+    ["Candidate", vars.name ? esc(vars.name) : req("internName", "Intern name")],
+    ["Programme", programme],
+    ["College / University", has("college") ? esc(v("college")) : ""],
+    ["Roll / enrolment no.", has("rollNo") ? esc(v("rollNo")) : ""],
+    ["Role at LoudCousin", req("role", "Role")],
+    ["Period", has("startDate") ? `${date("startDate")} – ${has("certEndDate") ? date("certEndDate") : "present"}` : esc(period)],
+  ];
+  const box = on("lorDetailsBox") ? details.filter(([, x]) => x) : [];
+
+  const contactLine = [email ? esc(email) : "", phone ? esc(phone) : ""].filter(Boolean).join(" · ");
+  const titleLine = [has("signatoryTitle") ? esc(v("signatoryTitle")) : "", "LoudCousin"].filter(Boolean).join(", ");
+
+  const body = `
+    <div class="lcx-titlerow lcx-lortitle">
+      <div class="lcx-titlel"><span class="lcx-anton lcx-h2">Letter of</span><span class="lcx-slab lcx-h2">Recommendation</span></div>
+      <div class="lcx-meta-sm">${on("lorRefNo") && ref ? `<div><strong>Ref:</strong> ${esc(ref)}</div>` : ""}${has("lorDate") ? `<div><strong>Date:</strong> ${date("lorDate")}</div>` : ""}</div>
+    </div>
+    ${to}
+    ${subject ? `<p class="lcx-strong lcx-lorsub">Subject: ${subject}</p>` : ""}
+    ${box.length ? `<div class="lcx-lorbox">${box.map(([l, x]) => `<div><div class="lcx-cl">${esc(l)}</div><div class="lcx-cv">${x}</div></div>`).join("")}</div>` : ""}
+    <div class="lcx-letter lcx-lor">
+      ${has("lorGreeting") ? `<p>${esc(v("lorGreeting"))}</p>` : ""}
+      ${paras.map((x) => `<p>${x}</p>`).join("")}
+    </div>
+    <div class="lcx-keep">
+    ${v("lorSignoff") ? `<p class="lcx-signoff">${esc(v("lorSignoff"))}</p>` : ""}
+    <div class="lcx-signrow lcx-lorsign">
+      <div class="lcx-signer"><div class="lcx-signline"></div><div class="lcx-strong">${esc(v("signatoryName"))}</div><div class="lcx-small">${titleLine}${has("entity") ? ` · for ${esc(v("entity"))}` : ""}</div>${contactLine ? `<div class="lcx-small">${contactLine}</div>` : ""}</div>
+      ${on("lorSeal") ? `<div class="lcx-seal"><span>Company<br>seal</span></div>` : ""}
+      ${on("lorDigitalSign") ? signBox() : ""}
+    </div>
+    </div>`;
+
+  const legal = legalLine(c);
+  const verify = on("lorVerify") && has("contactEmail") && c.refCode ? `Verify at ${esc(v("contactEmail"))} quoting ${esc(formatLorRef(c.refCode))}` : "";
+  const foot = `<div class="lcx-foot"><div>${legal}</div>${verify ? `<div>${verify}</div>` : ""}</div>`;
+  return flowSheet(letterhead(c), body, foot);
+}
+
 export function docHTML(kind: DocKind, c: Ctx) {
+  if (kind === "lor") return lorHTML(c);
   if (kind === "offer") return offerHTML(c);
   if (kind === "agreement") return agreementHTML(c);
   if (kind === "certificate") return certificateHTML(c);
